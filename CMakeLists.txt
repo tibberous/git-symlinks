@@ -23,11 +23,11 @@ endif()
 find_package(ZLIB REQUIRED)
 
 add_executable(git-symlinks
-    src/main.cpp
-    src/tar_writer.cpp
-    src/sha256.cpp
+    cpp/main.cpp
+    cpp/tar_writer.cpp
+    cpp/sha256.cpp
 )
-target_include_directories(git-symlinks PRIVATE src)
+target_include_directories(git-symlinks PRIVATE cpp)
 target_link_libraries(git-symlinks PRIVATE ZLIB::ZLIB)
 
 if(MSVC)
