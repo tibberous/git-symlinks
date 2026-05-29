@@ -2,8 +2,10 @@ __pycache__/
 *.pyc
 *.pyo
 build/
+build-*/
 dist/
 *.egg-info/
+c/git-symlinks-c
 .vscode/
 .idea/
 *.exe

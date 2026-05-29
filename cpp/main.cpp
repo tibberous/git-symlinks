@@ -68,8 +68,8 @@ struct Run {
     string err;
 };
 
-// Run a command, capture stdout. For our use cases stderr goes to the
-// inherited terminal which is fine.
+// Run a command, capture stdout (stderr merged in via 2>&1). Fine for
+// commands whose entire output we want to read back.
 static Run run_capture(const string& cmd) {
     Run r{-1, "", ""};
     FILE* p = POPEN((cmd + " 2>&1").c_str(), "r");
@@ -80,6 +80,23 @@ static Run run_capture(const string& cmd) {
     }
     int closed = PCLOSE(p);
     r.rc = closed;
+    return r;
+}
+
+// Run a command, capture STDOUT ONLY (stderr flows to the terminal).
+// Required where git writes warnings to stderr that would otherwise
+// pollute a captured value — e.g. `git hash-object` prints the
+// "LF will be replaced by CRLF" warning to stderr; merging it via 2>&1
+// makes trim() return the warning text instead of the object SHA.
+static Run run_capture_out(const string& cmd) {
+    Run r{-1, "", ""};
+    FILE* p = POPEN(cmd.c_str(), "r");
+    if (!p) return r;
+    char buf[4096];
+    while (std::size_t n = std::fread(buf, 1, sizeof(buf), p)) {
+        r.out.append(buf, n);
+    }
+    r.rc = PCLOSE(p);
     return r;
 }
 
@@ -404,8 +421,10 @@ static std::optional<Marker> parse_marker(const vector<std::uint8_t>& blob) {
 
 // ── git plumbing wrappers ──────────────────────────────────────────────
 static string hash_object_from_file(const fs::path& tmp) {
+    // stdout-only: git's CRLF warning goes to stderr and must not be
+    // captured as the SHA.
     string cmd = "git hash-object -w " + shquote(tmp.string());
-    Run r = run_capture(cmd);
+    Run r = run_capture_out(cmd);
     if (r.rc != 0) {
         std::fprintf(stderr, "git hash-object failed: %s\n", r.out.c_str());
         std::exit(1);
@@ -567,10 +586,8 @@ static int cmd_add(const vector<string>& paths_in) {
             if (choice == "gitignore") {
                 std::ofstream gi(root / ".gitignore", std::ios::app);
                 for (auto& link : novel) {
-                    fs::path rel;
-                    std::error_code ec;
-                    rel = fs::relative(link, root, ec);
-                    if (ec || rel.empty()) rel = link;
+                    fs::path rel = link.lexically_relative(root);
+                    if (rel.empty() || rel.string().rfind("..", 0) == 0) rel = link;
                     gi << rel.generic_string() << "\n";
                     std::cout << "  added " << rel.generic_string() << " to .gitignore\n";
                 }
@@ -582,9 +599,13 @@ static int cmd_add(const vector<string>& paths_in) {
         }
 
         for (auto& link : links) {
-            std::error_code ec;
-            fs::path rel = fs::relative(link, root, ec);
-            if (ec || rel.empty() || rel.string().rfind("..", 0) == 0) {
+            // lexically_relative() is PURE string math — it must NOT resolve
+            // the symlink. fs::relative() canonicalizes, which follows the
+            // link to its target and yields "../<target>" (outside the repo),
+            // making us wrongly skip every symlink on Linux. (MinGW's
+            // fs::relative happened not to follow it; libstdc++ does.)
+            fs::path rel = link.lexically_relative(root);
+            if (rel.empty() || rel.string().rfind("..", 0) == 0) {
                 std::fprintf(stderr, "  SKIP %s: outside repo root\n", link.string().c_str());
                 continue;
             }
@@ -603,6 +624,27 @@ static int cmd_add(const vector<string>& paths_in) {
             string sha = hash_object_from_file(tmp);
             std::error_code ec2; fs::remove(tmp, ec2);
             update_index_add(rel_posix, sha);
+
+            // Mark the marker path as `binary` so git never CRLF-translates
+            // it. Without this, a marker whose body is text gets its
+            // `__GIT_SYMLINKS__\n` header mangled to `\r\n` on checkout and
+            // post-checkout no longer recognizes it. (dir markers survive by
+            // luck because gzip bodies read as binary.)
+            {
+                fs::path ga = root / ".gitattributes";
+                string want = rel_posix + " binary";
+                bool present = false;
+                if (fs::exists(ga)) {
+                    std::ifstream gin(ga);
+                    string l;
+                    while (std::getline(gin, l)) { if (trim(l) == want) { present = true; break; } }
+                }
+                if (!present) {
+                    { std::ofstream gout(ga, std::ios::app); gout << want << "\n"; }
+                    // gout closed above — git must read the flushed file.
+                    run_capture("git add " + shquote((root / ".gitattributes").string()));
+                }
+            }
 
             std::cout << "  staged " << rel_posix
                       << "  (marker " << sha.substr(0, 10) << ", "
