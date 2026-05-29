@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+*.egg-info/
+.vscode/
+.idea/
+*.exe
+*.o
+*.obj
+*.lib
+*.a
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
